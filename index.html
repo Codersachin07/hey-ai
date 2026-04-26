@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Neon Mesh Final Mirror</title>
+  <style>
+    body { margin:0; overflow:hidden; background:#000; }
+
+    video {
+      position:absolute;
+      width:100%;
+      height:100%;
+      object-fit:cover;
+      transform:scaleX(-1); /* mirror video */
+      z-index:1;
+      filter: brightness(0.35) contrast(1.1);
+    }
+
+    canvas {
+      position:absolute;
+      width:100%;
+      height:100%;
+      z-index:2;
+      pointer-events:none;
+    }
+
+    #status {
+      position:absolute;
+      top:14px;
+      left:50%;
+      transform:translateX(-50%);
+      padding:8px 14px;
+      font:600 14px system-ui;
+      color:#fff;
+      background:rgba(0,0,0,0.55);
+      border-radius:10px;
+      text-shadow:0 0 10px #00ffff;
+      z-index:3;
+    }
+  </style>
+</head>
+<body>
+
+<video id="video" autoplay playsinline></video>
+<canvas id="canvas"></canvas>
+<div id="status">SHOW BOTH PALMS</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+
+<script>
+const video = document.getElementById("video");
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+const statusBox = document.getElementById("status");
+
+function resize(){
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+resize();
+window.addEventListener("resize", resize);
+
+let t = 0;
+let prevHands = null;
+let hold = 0;
+
+// ===== MIRROR X =====
+function mx(x){
+  return (1 - x); // flip horizontally
+}
+
+// ===== SMOOTH =====
+function lerp(a,b,t){ return a+(b-a)*t; }
+function smoothHands(h){
+  if(!prevHands){
+    prevHands = JSON.parse(JSON.stringify(h));
+    return h;
+  }
+  for(let i=0;i<2;i++){
+    for(let j=0;j<21;j++){
+      prevHands[i][j].x = lerp(prevHands[i][j].x, h[i][j].x, 0.45);
+      prevHands[i][j].y = lerp(prevHands[i][j].y, h[i][j].y, 0.45);
+    }
+  }
+  return prevHands;
+}
+
+// ===== PALM CHECK =====
+function isPalm(lm){
+  return lm[8].y < lm[6].y + 0.07 &&
+         lm[12].y < lm[10].y + 0.07 &&
+         lm[16].y < lm[14].y + 0.07 &&
+         lm[20].y < lm[18].y + 0.07;
+}
+
+// ===== DRAW BEAM =====
+function drawBeam(p1,p2,i,boost=1){
+
+  const x1 = mx(p1.x) * canvas.width;
+  const y1 = p1.y * canvas.height;
+  const x2 = mx(p2.x) * canvas.width;
+  const y2 = p2.y * canvas.height;
+
+  const cx = (x1+x2)/2 + Math.sin(t+i)*45;
+  const cy = (y1+y2)/2;
+
+  const hue = (i*30 + t*90) % 360;
+  const color = `hsl(${hue},100%,60%)`;
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+
+  ctx.beginPath();
+  ctx.moveTo(x1,y1);
+  ctx.quadraticCurveTo(cx,cy,x2,y2);
+
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.6 * boost;
+  ctx.shadowBlur = 18 * boost;
+  ctx.shadowColor = color;
+  ctx.stroke();
+
+  ctx.globalAlpha = 0.22;
+  ctx.lineWidth = 8 * boost;
+  ctx.stroke();
+
+  ctx.globalAlpha = 0.08;
+  ctx.lineWidth = 16 * boost;
+  ctx.stroke();
+
+  ctx.globalAlpha = 1;
+  ctx.restore();
+}
+
+// ===== MESH =====
+function drawMesh(h){
+  t += 0.04;
+
+  const left = h[0];
+  const right = h[1];
+  const pts = [0,4,8,12,16,20];
+
+  const dx = left[0].x - right[0].x;
+  const dy = left[0].y - right[0].y;
+  const d  = Math.hypot(dx,dy);
+
+  let boost = 1;
+  if(d < 0.15) boost = 1.7;
+  else if(d < 0.25) boost = 1.3;
+
+  for(let i=0;i<pts.length;i++){
+    for(let j=0;j<pts.length;j++){
+      if((i+j)%2===0 || Math.abs(i-j)<=1){
+        drawBeam(left[pts[i]], right[pts[j]], i*10+j, boost);
+      }
+    }
+  }
+
+  drawBeam(left[0], right[20], 100, boost);
+  drawBeam(left[20], right[0], 101, boost);
+}
+
+// ===== HANDS =====
+const hands = new Hands({
+  locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
+});
+
+hands.setOptions({
+  maxNumHands:2,
+  modelComplexity:1,
+  minDetectionConfidence:0.5,
+  minTrackingConfidence:0.5
+});
+
+hands.onResults(res=>{
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+
+  const h = res.multiHandLandmarks;
+  let active = false;
+
+  if(h && h.length===2){
+    if(isPalm(h[0]) && isPalm(h[1])){
+      hold = 6;
+      active = true;
+    }
+  }
+
+  if(hold>0){
+    hold--;
+    active = true;
+  }
+
+  if(active && h && h.length===2){
+    const sm = smoothHands(h);
+    drawMesh(sm);
+    statusBox.innerText = "PALMS DETECTED";
+  } else {
+    statusBox.innerText = "SHOW BOTH PALMS";
+  }
+});
+
+// ===== CAMERA =====
+const cam = new Camera(video,{
+  onFrame: async ()=> await hands.send({image:video}),
+  width:640,
+  height:480
+});
+cam.start();
+</script>
+
+</body>
+</html>
